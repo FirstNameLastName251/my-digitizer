@@ -25,15 +25,44 @@ def load_first_frame(uploaded_file) -> Image.Image:
 
 
 # ── Session state ─────────────────────────────────────────────────────────────
+DATASET_PALETTE = (
+    (220, 50, 50),
+    (30, 120, 220),
+    (40, 170, 80),
+    (230, 150, 20),
+    (150, 70, 200),
+    (20, 170, 170),
+)
+
+
+def make_dataset(name: str, index: int) -> dict:
+    return {
+        "name": name,
+        "color": DATASET_PALETTE[index % len(DATASET_PALETTE)],
+        "points": [],
+    }
+
+
+def active_dataset() -> dict:
+    datasets = st.session_state.data_points
+    if not datasets:
+        datasets.append(make_dataset("Dataset 1", 0))
+    index = st.session_state.active_dataset_index
+    if index < 0 or index >= len(datasets):
+        index = 0
+        st.session_state.active_dataset_index = 0
+    return datasets[index]
+
+
 def initialize_click_state() -> None:
     if "data_points" not in st.session_state:
-        st.session_state.data_points = []
+        st.session_state.data_points = [make_dataset("Dataset 1", 0)]
+    if "active_dataset_index" not in st.session_state:
+        st.session_state.active_dataset_index = 0
     if "previous_data_click" not in st.session_state:
         st.session_state.previous_data_click = None
     if "image_id" not in st.session_state:
         st.session_state.image_id = None
-    if "ignore_next_click" not in st.session_state:
-        st.session_state.ignore_next_click = False
     if "calibration_points" not in st.session_state:
         st.session_state.calibration_points = []
     if "calibration_values" not in st.session_state:
@@ -44,14 +73,16 @@ def initialize_click_state() -> None:
         st.session_state.x_axis_mode = "Linear"
     if "y_axis_mode" not in st.session_state:
         st.session_state.y_axis_mode = "Linear"
+    if "x_axis_name" not in st.session_state:
+        st.session_state.x_axis_name = "X"
+    if "y_axis_name" not in st.session_state:
+        st.session_state.y_axis_name = "Y"
     if "image_shape" not in st.session_state:
         st.session_state.image_shape = None
     if "calibration_step" not in st.session_state:
         st.session_state.calibration_step = 0
     if "cached_transform" not in st.session_state:
         st.session_state.cached_transform = None
-    if "calibration_component_nonce" not in st.session_state:
-        st.session_state.calibration_component_nonce = 0
     if "last_processed_click" not in st.session_state:
         st.session_state.last_processed_click = None
 
@@ -67,13 +98,11 @@ def reset_for_new_image(image_id: str) -> None:
     if st.session_state.image_id == image_id:
         return
 
-    previous_image_id = st.session_state.image_id
     st.session_state.image_id = image_id
-    st.session_state.data_points = []
+    st.session_state.data_points = [make_dataset("Dataset 1", 0)]
+    st.session_state.active_dataset_index = 0
     st.session_state.previous_data_click = None
     st.session_state.last_processed_click = None
-    st.session_state.ignore_next_click = False
-    st.session_state.calibration_component_nonce += 1
 
     st.session_state.calibration_points = []
     st.session_state.calibration_values = {}
@@ -84,10 +113,14 @@ def reset_for_new_image(image_id: str) -> None:
 
     st.session_state.x_axis_mode = "Linear"
     st.session_state.y_axis_mode = "Linear"
+    st.session_state.x_axis_name = "X"
+    st.session_state.y_axis_name = "Y"
 
     for widget_key in (
         "x_axis_mode_control",
         "y_axis_mode_control",
+        "x_axis_name_control",
+        "y_axis_name_control",
         "cal_x0",
         "cal_y0",
         "cal_x1",
@@ -96,10 +129,12 @@ def reset_for_new_image(image_id: str) -> None:
         st.session_state.pop(widget_key, None)
 
 
-def clear_clicks() -> None:
-    st.session_state.data_points = []
-    st.session_state.previous_data_click = None
-    st.session_state.last_processed_click = None
+def undo_last_point() -> None:
+    dataset = active_dataset()
+    if dataset["points"]:
+        removed = dataset["points"].pop()
+        st.session_state.previous_data_click = removed
+        st.session_state.last_processed_click = removed
 
 
 def redo_calibration() -> None:
@@ -109,10 +144,32 @@ def redo_calibration() -> None:
     st.session_state.calibration_step = 0
     st.session_state.cached_transform = None
     st.session_state.last_processed_click = None
-    st.session_state.calibration_component_nonce += 1
 
     for widget_key in ("cal_x0", "cal_y0", "cal_x1", "cal_y1"):
         st.session_state.pop(widget_key, None)
+
+
+def add_dataset() -> None:
+    datasets = st.session_state.data_points
+    index = len(datasets)
+    datasets.append(make_dataset(f"Dataset {index + 1}", index))
+    st.session_state.active_dataset_index = index
+
+
+def delete_active_dataset() -> None:
+    datasets = st.session_state.data_points
+    if not datasets:
+        return
+
+    index = st.session_state.active_dataset_index
+    datasets.pop(index)
+    if not datasets:
+        datasets.append(make_dataset("Dataset 1", 0))
+        st.session_state.active_dataset_index = 0
+    elif index >= len(datasets):
+        st.session_state.active_dataset_index = len(datasets) - 1
+
+    st.session_state.last_processed_click = None
 
 
 # ── Coordinate handling ──────────────────────────────────────────────────────
@@ -150,15 +207,42 @@ def convert_click_to_original(
     return (int(original_x), int(original_y))
 
 
-def record_click(original_click: tuple[int, int] | None) -> None:
-    """Append only actual data clicks to the data_points list."""
+def record_click(original_click: tuple[int, int] | None) -> bool:
+    """Append an actual click to the active dataset, with duplicate protection."""
     if original_click is None:
-        return
+        return False
 
-    if st.session_state.last_processed_click != original_click:
-        st.session_state.data_points.append(original_click)
-        st.session_state.previous_data_click = original_click
-        st.session_state.last_processed_click = original_click
+    if st.session_state.last_processed_click == original_click:
+        return False
+
+    dataset = active_dataset()
+    dataset["points"].append(original_click)
+    st.session_state.previous_data_click = original_click
+    st.session_state.last_processed_click = original_click
+    return True
+
+
+# ── Dataset drawing ───────────────────────────────────────────────────────────
+def draw_datasets(
+    base_image: Image.Image,
+    datasets: list[dict],
+) -> Image.Image:
+    """Draw each dataset's original-pixel points on a copy of the image."""
+    marked = base_image.copy()
+    draw = ImageDraw.Draw(marked)
+    radius = max(3, round(min(marked.size) * 0.005))
+
+    for dataset in datasets:
+        color = dataset["color"]
+        for x, y in dataset["points"]:
+            draw.ellipse(
+                (x - radius, y - radius, x + radius, y + radius),
+                fill=color,
+                outline=(255, 255, 255),
+                width=max(1, round(radius * 0.25)),
+            )
+
+    return marked
 
 
 # ── Axis calibration ────────────────────────────────────────────────────────
@@ -327,6 +411,48 @@ def main() -> None:
     image_id = get_image_id(uploaded_file)
     reset_for_new_image(image_id)
 
+    st.subheader("Axis names")
+    name_col1, name_col2 = st.columns(2)
+    with name_col1:
+        x_axis_name = st.text_input(
+            "X-axis name",
+            value=st.session_state.x_axis_name,
+            key="x_axis_name_control",
+        )
+    with name_col2:
+        y_axis_name = st.text_input(
+            "Y-axis name",
+            value=st.session_state.y_axis_name,
+            key="y_axis_name_control",
+        )
+    st.session_state.x_axis_name = x_axis_name
+    st.session_state.y_axis_name = y_axis_name
+
+    st.subheader("Datasets")
+    dataset_col1, dataset_col2 = st.columns([3, 1])
+    with dataset_col1:
+        st.button("Add dataset", on_click=add_dataset)
+    with dataset_col2:
+        st.button("Delete active dataset", on_click=delete_active_dataset, help="Deletes the selected dataset immediately")
+
+    datasets = st.session_state.data_points
+    dataset_options = list(range(len(datasets)))
+    selected_index = st.radio(
+        "Active dataset",
+        dataset_options,
+        index=st.session_state.active_dataset_index,
+        format_func=lambda i: datasets[i]["name"] if i < len(datasets) else "Dataset",
+        horizontal=True,
+    )
+    st.session_state.active_dataset_index = int(selected_index)
+
+    active = active_dataset()
+    active["name"] = st.text_input(
+        "Dataset name",
+        value=active["name"],
+        key=f"dataset_name_{st.session_state.image_id}_{st.session_state.active_dataset_index}",
+    )
+
     st.subheader("Axis calibration")
     st.caption("Calibration must be completed before graph-coordinate clicks.")
 
@@ -389,13 +515,15 @@ def main() -> None:
     displayed_width, displayed_height = get_display_size(original_width, original_height)
 
     points = st.session_state.calibration_points
-    marked_image = draw_calibration_markers(image, points) if points else image
+    marked_image = draw_datasets(image, st.session_state.data_points)
+    if points:
+        marked_image = draw_calibration_markers(marked_image, points)
 
     click = streamlit_image_coordinates(
         marked_image,
         width=displayed_width,
         height=displayed_height,
-        key=f"img_click_{image_id}_{st.session_state.calibration_component_nonce}",
+        key=f"img_click_{image_id}",
         cursor="crosshair",
     )
 
@@ -419,7 +547,7 @@ def main() -> None:
             if isinstance(parameters, str):
                 st.error(parameters)
                 st.session_state.cached_transform = None
-            else:
+            elif st.session_state.last_processed_click != original_click:
                 st.session_state.cached_transform = {
                     "points": tuple(points),
                     "parameters": parameters,
@@ -427,11 +555,15 @@ def main() -> None:
                     "y_mode": st.session_state.y_axis_mode,
                 }
 
-                if st.session_state.last_processed_click != original_click:
-                    record_click(original_click)
+                if record_click(original_click):
+                    st.rerun()
 
-    if st.session_state.data_points:
-        most_recent_x, most_recent_y = st.session_state.data_points[-1]
+    active = active_dataset()
+    st.write(f"Active dataset: {active['name']}")
+    st.write(f"Active dataset point count: {len(active['points'])}")
+
+    if active["points"]:
+        most_recent_x, most_recent_y = active["points"][-1]
         parameters = get_calibration_parameters() if len(points) == 3 else None
 
         if calibration_error:
@@ -450,18 +582,16 @@ def main() -> None:
                 st.warning("Could not convert the most recent pixel click to graph coordinates.")
             else:
                 graph_x, graph_y = graph_click
-                st.write(f"Most recent click: ({graph_x:.6g}, {graph_y:.6g}) graph units")
+                st.write(
+                    f"Most recent graph coordinates: ({graph_x:.6g}, {graph_y:.6g}) "
+                    f"{st.session_state.x_axis_name}, {st.session_state.y_axis_name}"
+                )
         else:
-            st.write("Most recent click: calibration values are incomplete")
+            st.write("Most recent graph coordinates: calibration values are incomplete")
     else:
-        st.write("Most recent click: none")
+        st.write("Most recent graph coordinates: none")
 
-    st.write(f"Total clicks: {len(st.session_state.data_points)}")
-
-    if st.button("Clear clicks", on_click=clear_clicks):
-        pass
-
-    st.caption(f"First frame · {original_width} × {original_height} pixels")
+    st.button("Undo last point", on_click=undo_last_point)
 
 
 if __name__ == "__main__":
