@@ -85,6 +85,8 @@ def initialize_click_state() -> None:
         st.session_state.cached_transform = None
     if "last_processed_click" not in st.session_state:
         st.session_state.last_processed_click = None
+    if "click_epoch" not in st.session_state:
+        st.session_state.click_epoch = 0
 
 
 def get_image_id(uploaded_file) -> str:
@@ -103,6 +105,7 @@ def reset_for_new_image(image_id: str) -> None:
     st.session_state.active_dataset_index = 0
     st.session_state.previous_data_click = None
     st.session_state.last_processed_click = None
+    st.session_state.click_epoch += 1
 
     st.session_state.calibration_points = []
     st.session_state.calibration_values = {}
@@ -144,8 +147,9 @@ def redo_calibration() -> None:
     st.session_state.calibration_step = 0
     st.session_state.cached_transform = None
     st.session_state.last_processed_click = None
+    st.session_state.click_epoch += 1
 
-    for widget_key in ("cal_x0", "cal_y0", "cal_x1", "cal_y1"):
+    for widget_key in ("cal_x0", "cal_y0", "cal_y1", "cal_x1"):
         st.session_state.pop(widget_key, None)
 
 
@@ -170,6 +174,7 @@ def delete_active_dataset() -> None:
         st.session_state.active_dataset_index = len(datasets) - 1
 
     st.session_state.last_processed_click = None
+    st.session_state.click_epoch += 1
 
 
 # ── Coordinate handling ──────────────────────────────────────────────────────
@@ -523,7 +528,7 @@ def main() -> None:
         marked_image,
         width=displayed_width,
         height=displayed_height,
-        key=f"img_click_{image_id}",
+        key=f"img_click_{image_id}_{st.session_state.click_epoch}",
         cursor="crosshair",
     )
 
