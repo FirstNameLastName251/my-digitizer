@@ -26,10 +26,10 @@ def load_first_frame(uploaded_file) -> Image.Image:
 
 # ── Session state ─────────────────────────────────────────────────────────────
 def initialize_click_state() -> None:
-    if "clicks" not in st.session_state:
-        st.session_state.clicks = []
-    if "previous_click" not in st.session_state:
-        st.session_state.previous_click = None
+    if "data_points" not in st.session_state:
+        st.session_state.data_points = []
+    if "previous_data_click" not in st.session_state:
+        st.session_state.previous_data_click = None
     if "image_id" not in st.session_state:
         st.session_state.image_id = None
     if "ignore_next_click" not in st.session_state:
@@ -69,8 +69,8 @@ def reset_for_new_image(image_id: str) -> None:
 
     previous_image_id = st.session_state.image_id
     st.session_state.image_id = image_id
-    st.session_state.clicks = []
-    st.session_state.previous_click = None
+    st.session_state.data_points = []
+    st.session_state.previous_data_click = None
     st.session_state.last_processed_click = None
     st.session_state.ignore_next_click = False
     st.session_state.calibration_component_nonce += 1
@@ -97,20 +97,18 @@ def reset_for_new_image(image_id: str) -> None:
 
 
 def clear_clicks() -> None:
-    st.session_state.clicks = []
-    st.session_state.previous_click = None
+    st.session_state.data_points = []
+    st.session_state.previous_data_click = None
     st.session_state.last_processed_click = None
-    st.session_state.ignore_next_click = False
 
 
 def redo_calibration() -> None:
     st.session_state.calibration_points = []
     st.session_state.calibration_values = {}
     st.session_state.previous_calibration_click = None
-    st.session_state.previous_click = None
-    st.session_state.last_processed_click = None
     st.session_state.calibration_step = 0
     st.session_state.cached_transform = None
+    st.session_state.last_processed_click = None
     st.session_state.calibration_component_nonce += 1
 
     for widget_key in ("cal_x0", "cal_y0", "cal_x1", "cal_y1"):
@@ -153,19 +151,13 @@ def convert_click_to_original(
 
 
 def record_click(original_click: tuple[int, int] | None) -> None:
-    """Record only a newly different original-image click."""
+    """Append only actual data clicks to the data_points list."""
     if original_click is None:
         return
 
-    if st.session_state.ignore_next_click:
-        st.session_state.ignore_next_click = False
-        st.session_state.previous_click = original_click
-        st.session_state.last_processed_click = original_click
-        return
-
     if st.session_state.last_processed_click != original_click:
-        st.session_state.clicks.append(original_click)
-        st.session_state.previous_click = original_click
+        st.session_state.data_points.append(original_click)
+        st.session_state.previous_data_click = original_click
         st.session_state.last_processed_click = original_click
 
 
@@ -260,7 +252,7 @@ def draw_calibration_markers(
     base_image: Image.Image,
     points: list[tuple[int, int]],
 ) -> Image.Image:
-    """Draw calibration markers on a copy; never modify the base image."""
+    """Draw markers on a copy; never modify the base image."""
     marked = base_image.copy()
     draw = ImageDraw.Draw(marked)
     labels = ("Origin", "X", "Y")
@@ -273,7 +265,13 @@ def draw_calibration_markers(
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
         label_x = min(max(x + radius + 3, 0), max(width - 55, 0))
         label_y = min(max(y - radius - 4, 0), max(height - 18, 0))
-        draw.text((label_x, label_y), label, fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
+        draw.text(
+            (label_x, label_y),
+            label,
+            fill=(255, 255, 255),
+            stroke_width=2,
+            stroke_fill=(0, 0, 0),
+        )
 
     return marked
 
@@ -322,9 +320,7 @@ def main() -> None:
     try:
         image = load_first_frame(uploaded_file)
     except (UnidentifiedImageError, OSError, ValueError):
-        st.error(
-            "We couldn't read that image. Please try a different PNG, JPG, JPEG, GIF, or TIFF file."
-        )
+        st.error("We couldn't read that image. Please try a different supported image file.")
         return
 
     initialize_click_state()
@@ -390,10 +386,7 @@ def main() -> None:
     st.subheader("Plot preview")
 
     original_width, original_height = image.size
-    displayed_width, displayed_height = get_display_size(
-        original_width,
-        original_height,
-    )
+    displayed_width, displayed_height = get_display_size(original_width, original_height)
 
     points = st.session_state.calibration_points
     marked_image = draw_calibration_markers(image, points) if points else image
@@ -406,18 +399,16 @@ def main() -> None:
         cursor="crosshair",
     )
 
-    original_click = convert_click_to_original(
-        click,
-        original_width,
-        original_height,
-    )
-
+    original_click = convert_click_to_original(click, original_width, original_height)
     calibration_error = calibration_is_valid(points)
 
     if len(points) < 3 and original_click is not None:
-        if st.session_state.previous_calibration_click != original_click:
+        if st.session_state.last_processed_click == original_click:
+            pass
+        elif st.session_state.previous_calibration_click != original_click:
             points.append(original_click)
             st.session_state.previous_calibration_click = original_click
+            st.session_state.last_processed_click = original_click
             st.session_state.calibration_step = len(points)
             st.rerun()
     elif len(points) == 3:
@@ -435,10 +426,12 @@ def main() -> None:
                     "x_mode": st.session_state.x_axis_mode,
                     "y_mode": st.session_state.y_axis_mode,
                 }
-                record_click(original_click)
 
-    if st.session_state.clicks:
-        most_recent_x, most_recent_y = st.session_state.clicks[-1]
+                if st.session_state.last_processed_click != original_click:
+                    record_click(original_click)
+
+    if st.session_state.data_points:
+        most_recent_x, most_recent_y = st.session_state.data_points[-1]
         parameters = get_calibration_parameters() if len(points) == 3 else None
 
         if calibration_error:
@@ -463,7 +456,7 @@ def main() -> None:
     else:
         st.write("Most recent click: none")
 
-    st.write(f"Total clicks: {len(st.session_state.clicks)}")
+    st.write(f"Total clicks: {len(st.session_state.data_points)}")
 
     if st.button("Clear clicks", on_click=clear_clicks):
         pass
