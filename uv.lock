@@ -306,6 +306,7 @@ name = "my-digitizer"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "numpy" },
     { name = "pillow" },
     { name = "streamlit" },
     { name = "streamlit-image-coordinates" },
@@ -313,6 +314,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "numpy", specifier = ">=2.5.4" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "streamlit", specifier = ">=1.67.0" },
     { name = "streamlit-image-coordinates", specifier = ">=0.4.1" },
