@@ -85,6 +85,12 @@ def initialize_click_state() -> None:
             (dataset["id"] for dataset in st.session_state.data_points),
             default=-1,
         ) + 1
+    if "zoom_level" not in st.session_state:
+        st.session_state.zoom_level = 1
+    if "zoom_horizontal_position" not in st.session_state:
+        st.session_state.zoom_horizontal_position = 50
+    if "zoom_vertical_position" not in st.session_state:
+        st.session_state.zoom_vertical_position = 50
 
 
 def get_image_id(uploaded_file) -> str:
@@ -112,6 +118,17 @@ def reset_for_new_image(image_id: str) -> None:
     st.session_state.calibration_step = 0
     st.session_state.cached_transform = None
     st.session_state.image_shape = None
+
+    for widget_key in (
+        "zoom_level",
+        "zoom_horizontal_position",
+        "zoom_vertical_position",
+    ):
+        st.session_state.pop(widget_key, None)
+
+    st.session_state.zoom_level = 1
+    st.session_state.zoom_horizontal_position = 50
+    st.session_state.zoom_vertical_position = 50
 
     st.session_state.x_axis_mode = "Linear"
     st.session_state.y_axis_mode = "Linear"
@@ -218,29 +235,68 @@ def get_display_size(original_width: int, original_height: int) -> tuple[int, in
     )
 
 
+def compute_crop_box(
+    original_width: int,
+    original_height: int,
+    zoom: int,
+    horizontal_position: int,
+    vertical_position: int,
+) -> tuple[int, int, int, int]:
+    """Return a clamped (left, top, width, height) crop in original pixels."""
+    zoom = max(1, int(zoom))
+    crop_width = max(1, round(original_width / zoom))
+    crop_height = max(1, round(original_height / zoom))
+
+    horizontal_position = min(100, max(0, int(horizontal_position)))
+    vertical_position = min(100, max(0, int(vertical_position)))
+
+    max_left = max(0, original_width - crop_width)
+    max_top = max(0, original_height - crop_height)
+    crop_left = round(max_left * horizontal_position / 100)
+    crop_top = round(max_top * vertical_position / 100)
+
+    crop_left = min(max(crop_left, 0), max_left)
+    crop_top = min(max(crop_top, 0), max_top)
+    return (crop_left, crop_top, crop_width, crop_height)
+
+
 def convert_click_to_original(
     click: dict,
     original_width: int,
     original_height: int,
+    crop_box: tuple[int, int, int, int] | None = None,
+    displayed_width: int | None = None,
+    displayed_height: int | None = None,
 ) -> tuple[int, int] | None:
     """Convert component display pixels to original-image pixel coordinates."""
     if not isinstance(click, dict):
         return None
 
     try:
-        displayed_x = float(click["x"])
-        displayed_y = float(click["y"])
-        displayed_width = float(click["width"])
-        displayed_height = float(click["height"])
+        click_x = float(click["x"])
+        click_y = float(click["y"])
+        click_width = float(click["width"])
+        click_height = float(click["height"])
     except (KeyError, TypeError, ValueError):
         return None
 
-    if displayed_width <= 0 or displayed_height <= 0:
+    target_width = displayed_width if displayed_width is not None else click_width
+    target_height = displayed_height if displayed_height is not None else click_height
+
+    if target_width <= 0 or target_height <= 0:
         return None
 
-    original_x = round(displayed_x * original_width / displayed_width)
-    original_y = round(displayed_y * original_height / displayed_height)
-    return (int(original_x), int(original_y))
+    if crop_box is None:
+        crop_left = 0
+        crop_top = 0
+        crop_width = original_width
+        crop_height = original_height
+    else:
+        crop_left, crop_top, crop_width, crop_height = crop_box
+
+    original_x = crop_left + click_x * (crop_width / target_width)
+    original_y = crop_top + click_y * (crop_height / target_height)
+    return (int(round(original_x)), int(round(original_y)))
 
 
 def record_click(original_click: tuple[int, int] | None) -> bool:
@@ -643,22 +699,87 @@ def main() -> None:
 
     with left_col:
         original_width, original_height = image.size
+
+        st.markdown("**Zoom**")
+        zoom = st.select_slider(
+            "Zoom level",
+            options=[1, 2, 3, 4],
+            value=st.session_state.zoom_level,
+            format_func=lambda value: f"{value}x",
+            key="zoom_level",
+        )
+
+        if zoom > 1:
+            pan_col1, pan_col2 = st.columns(2)
+            with pan_col1:
+                horizontal_position = st.slider(
+                    "Horizontal position",
+                    0,
+                    100,
+                    value=st.session_state.zoom_horizontal_position,
+                    format="%d%%",
+                    key="zoom_horizontal_position",
+                )
+            with pan_col2:
+                vertical_position = st.slider(
+                    "Vertical position",
+                    0,
+                    100,
+                    value=st.session_state.zoom_vertical_position,
+                    format="%d%%",
+                    key="zoom_vertical_position",
+                )
+        else:
+            horizontal_position = 50
+            vertical_position = 50
+            st.session_state.zoom_horizontal_position = 50
+            st.session_state.zoom_vertical_position = 50
+
+        st.caption("Zoom in to place points more precisely.")
+
         displayed_width, displayed_height = get_display_size(original_width, original_height)
+
+        crop_left, crop_top, crop_width, crop_height = compute_crop_box(
+            original_width,
+            original_height,
+            int(zoom),
+            int(horizontal_position),
+            int(vertical_position),
+        )
+        crop_box = (crop_left, crop_top, crop_width, crop_height)
 
         points = st.session_state.calibration_points
         marked_image = draw_datasets(image, st.session_state.data_points)
         if points:
             marked_image = draw_calibration_markers(marked_image, points)
 
+        zoomed_image = marked_image.crop(
+            (crop_left, crop_top, crop_left + crop_width, crop_top + crop_height)
+        )
+        zoomed_image = zoomed_image.resize(
+            (displayed_width, displayed_height),
+            resample=Image.Resampling.LANCZOS,
+        )
+
         click = streamlit_image_coordinates(
-            marked_image,
+            zoomed_image,
             width=displayed_width,
             height=displayed_height,
-            key=f"img_click_{image_id}_{st.session_state.click_epoch}",
+            key=(
+                f"img_click_{image_id}_{st.session_state.click_epoch}_"
+                f"z{zoom}_h{horizontal_position}_v{vertical_position}"
+            ),
             cursor="crosshair",
         )
 
-        original_click = convert_click_to_original(click, original_width, original_height)
+        original_click = convert_click_to_original(
+            click,
+            original_width,
+            original_height,
+            crop_box,
+            displayed_width,
+            displayed_height,
+        )
         calibration_error = calibration_is_valid(points)
 
         if len(points) < 3 and original_click is not None:
