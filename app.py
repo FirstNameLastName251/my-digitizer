@@ -1,4 +1,7 @@
+import csv
+import io
 import hashlib
+from decimal import Decimal
 
 import numpy as np
 import streamlit as st
@@ -597,6 +600,129 @@ def main() -> None:
         st.write("Most recent graph coordinates: none")
 
     st.button("Undo last point", on_click=undo_last_point)
+
+    # ── Stage 5: CSV download ───────────────────────────────────────────────
+    st.subheader("Download")
+
+    datasets_exist = any(dataset.get("points") for dataset in st.session_state.data_points)
+    points = st.session_state.calibration_points
+    calibration_error = calibration_is_valid(points)
+    parameters = get_calibration_parameters() if len(points) == 3 else None
+
+    if len(points) != 3:
+        download_reason = "Calibration is incomplete; complete all three calibration points and enter their graph values."
+    elif calibration_error:
+        download_reason = calibration_error
+    elif not isinstance(parameters, tuple):
+        download_reason = "Calibration values are incomplete or invalid."
+    elif not datasets_exist:
+        download_reason = "There are no digitized points to download."
+    else:
+        download_reason = None
+
+    if download_reason:
+        st.download_button(
+            "Download CSV",
+            data=b"",
+            file_name="digitized_data.csv",
+            mime="text/csv",
+            disabled=True,
+        )
+        st.caption(download_reason)
+    else:
+        def current_transform(pixel: tuple[int, int]):
+            return transform_pixel_to_graph(
+                pixel,
+                points[0],
+                points[1],
+                points[2],
+                *parameters,
+                st.session_state.x_axis_mode,
+                st.session_state.y_axis_mode,
+            )
+
+        csv_text = build_digitized_csv(
+            st.session_state.data_points,
+            (st.session_state.x_axis_name, st.session_state.y_axis_name),
+            current_transform,
+        )
+        st.download_button(
+            "Download CSV",
+            data=csv_text.encode("utf-8"),
+            file_name="digitized_data.csv",
+            mime="text/csv",
+        )
+
+
+def format_graph_number(value: float) -> str:
+    """Format graph coordinates with up to six significant digits."""
+    result = format(float(value), ".6g")
+    if "e" not in result.lower():
+        return result
+
+    decimal_value = Decimal(result)
+    if -6 <= decimal_value.adjusted() <= 6:
+        fixed = format(decimal_value, "f")
+        if "." in fixed:
+            fixed = fixed.rstrip("0").rstrip(".")
+        return fixed
+    return result
+
+
+def build_digitized_csv(
+    datasets: list[dict],
+    labels: tuple[str, str] | dict,
+    transform,
+) -> str:
+    """Build CSV text from datasets containing original-image pixel points."""
+    if isinstance(labels, dict):
+        x_label = labels.get("x", "")
+        y_label = labels.get("y", "")
+    else:
+        x_label, y_label = labels
+
+    x_label = str(x_label).strip() or "x"
+    y_label = str(y_label).strip() or "y"
+
+    name_row = []
+    label_row = []
+    graph_columns = []
+
+    for dataset in datasets:
+        name_row.extend([dataset.get("name", ""), ""])
+        label_row.extend([x_label, y_label])
+
+        graph_column = []
+        for pixel in dataset.get("points", []):
+            graph_point = transform(pixel)
+            if graph_point is None:
+                graph_column.append(("", ""))
+            else:
+                graph_x, graph_y = graph_point
+                graph_column.append(
+                    (format_graph_number(graph_x), format_graph_number(graph_y))
+                )
+        graph_columns.append(graph_column)
+
+    row_count = max((len(column) for column in graph_columns), default=0)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(name_row)
+    writer.writerow(label_row)
+
+    for row_index in range(row_count):
+        row = []
+        for graph_column in graph_columns:
+            if row_index < len(graph_column):
+                row.extend(graph_column[row_index])
+            else:
+                row.extend(["", ""])
+        writer.writerow(row)
+
+    return output.getvalue()
+
+
+# If needed, add test-facing aliases here without affecting the app.
 
 
 if __name__ == "__main__":
