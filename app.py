@@ -191,6 +191,23 @@ def delete_active_dataset() -> None:
     st.session_state.click_epoch += 1
 
 
+def clear_active_dataset_points() -> None:
+    dataset = active_dataset()
+    dataset["points"] = []
+    st.session_state.previous_data_click = None
+    st.session_state.last_processed_click = None
+    st.session_state.click_epoch += 1
+
+
+def start_over() -> None:
+    st.session_state.pop("plot_uploader", None)
+    reset_for_new_image("__start_over__")
+
+
+def format_rgb(color: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*color)
+
+
 # ── Coordinate handling ──────────────────────────────────────────────────────
 def get_display_size(original_width: int, original_height: int) -> tuple[int, int]:
     """Scale to fit within 800 × 700 pixels without changing aspect ratio."""
@@ -410,47 +427,46 @@ def main() -> None:
     configure_page()
 
     st.title("Plot Digitizer")
-    st.write("Upload a plot image to begin. The image will be displayed below.")
 
-    uploaded_file = st.file_uploader(
-        "Choose an image",
-        type=["png", "jpg", "jpeg", "gif", "tiff", "tif"],
-        help="Supported formats: PNG, JPG, JPEG, GIF, TIFF, and TIF.",
-    )
+    with st.expander("How to use this app"):
+        st.markdown(
+            "- Upload a plot image.\n"
+            "- Calibration points must lie on the axes: click the origin, then one x-axis point, then one y-axis point.\n"
+            "- Enter the graph values for each calibration point and choose Linear or Log for each axis.\n"
+            "- Select a dataset, then click points on the curve to digitize it.\n"
+            "- Export the completed datasets as one CSV file."
+        )
+
+    left_col, right_col = st.columns([2, 1], gap="large")
+
+    with left_col:
+        st.subheader("Plot")
+        uploaded_file = st.session_state.pop("_pending_uploader", None)
+
+    with right_col:
+        st.subheader("1. Upload image")
+        uploaded_file = st.file_uploader(
+            "Choose an image",
+            type=["png", "jpg", "jpeg", "gif", "tiff", "tif"],
+            help="Supported formats: PNG, JPG, JPEG, GIF, TIFF, and TIF.",
+            key="plot_uploader",
+        )
 
     if uploaded_file is None:
-        st.info("Select an image file to display it here.")
+        with left_col:
+            st.info("Upload an image to begin.")
         return
 
     try:
         image = load_first_frame(uploaded_file)
     except (UnidentifiedImageError, OSError, ValueError):
-        st.error("We couldn't read that image. Please try a different supported image file.")
+        with left_col:
+            st.error("We couldn't read that image. Please try a different supported image file.")
         return
 
     initialize_click_state()
     image_id = get_image_id(uploaded_file)
     reset_for_new_image(image_id)
-
-    st.subheader("Axis names")
-    name_col1, name_col2 = st.columns(2)
-    with name_col1:
-        x_axis_name = st.text_input(
-            "X-axis name",
-            value=st.session_state.x_axis_name,
-            key="x_axis_name_control",
-        )
-    with name_col2:
-        y_axis_name = st.text_input(
-            "Y-axis name",
-            value=st.session_state.y_axis_name,
-            key="y_axis_name_control",
-        )
-    st.session_state.x_axis_name = x_axis_name
-    st.session_state.y_axis_name = y_axis_name
-
-    st.subheader("Datasets")
-    dataset_col1, dataset_col2 = st.columns([3, 1])
 
     datasets = st.session_state.data_points
     ensure_dataset_ids()
@@ -459,218 +475,269 @@ def main() -> None:
     if st.session_state.get("active_dataset") not in dataset_ids:
         st.session_state.active_dataset = dataset_ids[0]
 
-    st.radio(
-        "Active dataset",
-        dataset_ids,
-        key="active_dataset",
-        format_func=lambda dataset_id: dataset_by_id[dataset_id]["name"],
-        horizontal=True,
-    )
-
     active = active_dataset()
-
-    with dataset_col1:
-        st.button("Add dataset", on_click=add_dataset)
-    with dataset_col2:
-        st.button("Delete active dataset", on_click=delete_active_dataset, help="Deletes the selected dataset immediately")
-
-    active["name"] = st.text_input(
-        "Dataset name",
-        value=active["name"],
-        key=f"dataset_name_{st.session_state.image_id}_{active['id']}",
-    )
-
-    st.subheader("Axis calibration")
-    st.caption("Calibration must be completed before graph-coordinate clicks.")
 
     point_count = len(st.session_state.calibration_points)
     st.session_state.calibration_step = point_count
 
-    instructions = (
-        "Step 1 of 3: click the origin",
-        "Step 2 of 3: click a point on the x-axis",
-        "Step 3 of 3: click a point on the y-axis",
-    )
-
     if point_count < 3:
-        st.info(instructions[point_count])
+        instructions = (
+            "Step 1 of 3: click the origin",
+            "Step 2 of 3: click a point on the x-axis",
+            "Step 3 of 3: click a point on the y-axis",
+        )
+        instruction = instructions[point_count]
+        instruction_type = "info"
     else:
         degenerate_error = calibration_is_valid(st.session_state.calibration_points)
         if degenerate_error:
-            st.error(degenerate_error)
+            instruction = degenerate_error
+            instruction_type = "error"
         else:
-            st.success("Calibration points placed. Enter the graph values below.")
-
-    x_axis_mode = st.radio(
-        "X-axis scale",
-        ["Linear", "Log"],
-        horizontal=True,
-        key="x_axis_mode_control",
-    )
-    y_axis_mode = st.radio(
-        "Y-axis scale",
-        ["Linear", "Log"],
-        horizontal=True,
-        key="y_axis_mode_control",
-    )
-    st.session_state.x_axis_mode = x_axis_mode
-    st.session_state.y_axis_mode = y_axis_mode
-
-    values = st.session_state.calibration_values
-    if point_count >= 1:
-        col1, col2 = st.columns(2)
-        with col1:
-            x0_text = st.text_input("Origin x value", value=values.get("x0", ""), key="cal_x0")
-        with col2:
-            y0_text = st.text_input("Origin y value", value=values.get("y0", ""), key="cal_y0")
-        values["x0"] = x0_text
-        values["y0"] = y0_text
-
-    if point_count >= 2:
-        x1_text = st.text_input("X-axis point x value", value=values.get("x1", ""), key="cal_x1")
-        values["x1"] = x1_text
-
-    if point_count >= 3:
-        y1_text = st.text_input("Y-axis point y value", value=values.get("y1", ""), key="cal_y1")
-        values["y1"] = y1_text
-
-    st.button("Redo calibration", on_click=redo_calibration)
-
-    st.subheader("Plot preview")
-
-    original_width, original_height = image.size
-    displayed_width, displayed_height = get_display_size(original_width, original_height)
-
-    points = st.session_state.calibration_points
-    marked_image = draw_datasets(image, st.session_state.data_points)
-    if points:
-        marked_image = draw_calibration_markers(marked_image, points)
-
-    click = streamlit_image_coordinates(
-        marked_image,
-        width=displayed_width,
-        height=displayed_height,
-        key=f"img_click_{image_id}_{st.session_state.click_epoch}",
-        cursor="crosshair",
-    )
-
-    original_click = convert_click_to_original(click, original_width, original_height)
-    calibration_error = calibration_is_valid(points)
-
-    if len(points) < 3 and original_click is not None:
-        if st.session_state.last_processed_click == original_click:
-            pass
-        elif st.session_state.previous_calibration_click != original_click:
-            points.append(original_click)
-            st.session_state.previous_calibration_click = original_click
-            st.session_state.last_processed_click = original_click
-            st.session_state.calibration_step = len(points)
-            st.rerun()
-    elif len(points) == 3:
-        if calibration_error:
-            st.error(calibration_error)
-        elif original_click is not None:
             parameters = get_calibration_parameters()
             if isinstance(parameters, str):
-                st.error(parameters)
-                st.session_state.cached_transform = None
-            elif st.session_state.last_processed_click != original_click:
-                st.session_state.cached_transform = {
-                    "points": tuple(points),
-                    "parameters": parameters,
-                    "x_mode": st.session_state.x_axis_mode,
-                    "y_mode": st.session_state.y_axis_mode,
-                }
+                instruction = "Calibration points placed. Enter valid graph values below."
+                instruction_type = "warning"
+            else:
+                instruction = f"Calibration complete. Click on the curve to add points to {active['name']}."
+                instruction_type = "success"
 
-                if record_click(original_click):
-                    st.rerun()
+    with right_col:
+        st.subheader("Current step")
+        if instruction_type == "error":
+            st.error(instruction)
+        elif instruction_type == "warning":
+            st.warning(instruction)
+        elif instruction_type == "success":
+            st.success(instruction)
+        else:
+            st.info(instruction)
 
-    active = active_dataset()
-    st.write(f"Active dataset: {active['name']}")
-    st.write(f"Active dataset point count: {len(active['points'])}")
+        st.subheader("2. Calibrate axes")
 
-    if active["points"]:
-        most_recent_x, most_recent_y = active["points"][-1]
+        st.markdown("**Axis names**")
+        name_col1, name_col2 = st.columns(2)
+        with name_col1:
+            x_axis_name = st.text_input(
+                "X-axis name",
+                value=st.session_state.x_axis_name,
+                key="x_axis_name_control",
+            )
+        with name_col2:
+            y_axis_name = st.text_input(
+                "Y-axis name",
+                value=st.session_state.y_axis_name,
+                key="y_axis_name_control",
+            )
+        st.session_state.x_axis_name = x_axis_name
+        st.session_state.y_axis_name = y_axis_name
+
+        scale_col1, scale_col2 = st.columns(2)
+        with scale_col1:
+            x_axis_mode = st.radio(
+                "X-axis scale",
+                ["Linear", "Log"],
+                horizontal=True,
+                key="x_axis_mode_control",
+                help="Use Log for an axis whose values are positive powers or multiples of 10.",
+            )
+        with scale_col2:
+            y_axis_mode = st.radio(
+                "Y-axis scale",
+                ["Linear", "Log"],
+                horizontal=True,
+                key="y_axis_mode_control",
+                help="Use Log for an axis whose values are positive powers or multiples of 10.",
+            )
+        st.session_state.x_axis_mode = x_axis_mode
+        st.session_state.y_axis_mode = y_axis_mode
+
+        values = st.session_state.calibration_values
+        if point_count >= 1:
+            value_col1, value_col2 = st.columns(2)
+            with value_col1:
+                x0_text = st.text_input("Origin x value", value=values.get("x0", ""), key="cal_x0")
+            with value_col2:
+                y0_text = st.text_input("Origin y value", value=values.get("y0", ""), key="cal_y0")
+            values["x0"] = x0_text
+            values["y0"] = y0_text
+
+        if point_count >= 2:
+            x1_text = st.text_input("X-axis point x value", value=values.get("x1", ""), key="cal_x1")
+            values["x1"] = x1_text
+
+        if point_count >= 3:
+            y1_text = st.text_input("Y-axis point y value", value=values.get("y1", ""), key="cal_y1")
+            values["y1"] = y1_text
+
+        calibration_parameters = get_calibration_parameters() if point_count == 3 else None
+        if isinstance(calibration_parameters, str):
+            st.error(calibration_parameters)
+
+        st.button("Redo calibration", on_click=redo_calibration)
+
+        st.subheader("3. Digitize data")
+        st.radio(
+            "Active dataset",
+            dataset_ids,
+            key="active_dataset",
+            format_func=lambda dataset_id: dataset_by_id[dataset_id]["name"],
+            horizontal=True,
+        )
+
+        active = active_dataset()
+        swatch = format_rgb(active["color"])
+        st.markdown(
+            f"<span style='display:inline-block;width:14px;height:14px;border-radius:50%;"
+            f"background:{swatch};margin-right:8px;vertical-align:-2px;border:1px solid #777'></span>"
+            f"<strong>{active['name']}</strong>",
+            unsafe_allow_html=True,
+        )
+        st.caption(f"{len(active['points'])} point{'s' if len(active['points']) != 1 else ''}")
+
+        if active["points"]:
+            most_recent_x, most_recent_y = active["points"][-1]
+            parameters = get_calibration_parameters() if point_count == 3 else None
+            calibration_error = calibration_is_valid(st.session_state.calibration_points)
+
+            if calibration_error:
+                st.caption("Last point: graph coordinates unavailable until calibration is fixed")
+            elif isinstance(parameters, tuple):
+                graph_click = transform_pixel_to_graph(
+                    (most_recent_x, most_recent_y),
+                    st.session_state.calibration_points[0],
+                    st.session_state.calibration_points[1],
+                    st.session_state.calibration_points[2],
+                    *parameters,
+                    st.session_state.x_axis_mode,
+                    st.session_state.y_axis_mode,
+                )
+                if graph_click is None:
+                    st.caption("Last point: could not convert coordinates")
+                else:
+                    graph_x, graph_y = graph_click
+                    st.caption(f"Last point: ({graph_x:.6g}, {graph_y:.6g})")
+            else:
+                st.caption("Last point: calibration values are incomplete")
+        else:
+            st.caption("Last point: none")
+
+        active["name"] = st.text_input(
+            "Dataset name",
+            value=active["name"],
+            key=f"dataset_name_{st.session_state.image_id}_{active['id']}",
+        )
+
+        dataset_col1, dataset_col2 = st.columns(2)
+        with dataset_col1:
+            st.button("Add dataset", on_click=add_dataset)
+            st.button("Undo", on_click=undo_last_point)
+        with dataset_col2:
+            st.button("Delete dataset", on_click=delete_active_dataset, help="Deletes the active dataset immediately")
+            st.button("Clear", on_click=clear_active_dataset_points)
+
+        st.subheader("Actions")
+        st.button("Start over", on_click=start_over, type="secondary")
+
+        st.subheader("4. Export CSV")
+
+    with left_col:
+        original_width, original_height = image.size
+        displayed_width, displayed_height = get_display_size(original_width, original_height)
+
+        points = st.session_state.calibration_points
+        marked_image = draw_datasets(image, st.session_state.data_points)
+        if points:
+            marked_image = draw_calibration_markers(marked_image, points)
+
+        click = streamlit_image_coordinates(
+            marked_image,
+            width=displayed_width,
+            height=displayed_height,
+            key=f"img_click_{image_id}_{st.session_state.click_epoch}",
+            cursor="crosshair",
+        )
+
+        original_click = convert_click_to_original(click, original_width, original_height)
+        calibration_error = calibration_is_valid(points)
+
+        if len(points) < 3 and original_click is not None:
+            if st.session_state.last_processed_click == original_click:
+                pass
+            elif st.session_state.previous_calibration_click != original_click:
+                points.append(original_click)
+                st.session_state.previous_calibration_click = original_click
+                st.session_state.last_processed_click = original_click
+                st.session_state.calibration_step = len(points)
+                st.rerun()
+        elif len(points) == 3:
+            if calibration_error:
+                st.error(calibration_error)
+            elif original_click is not None:
+                parameters = get_calibration_parameters()
+                if isinstance(parameters, str):
+                    st.error(parameters)
+                    st.session_state.cached_transform = None
+                elif st.session_state.last_processed_click != original_click:
+                    st.session_state.cached_transform = {
+                        "points": tuple(points),
+                        "parameters": parameters,
+                        "x_mode": st.session_state.x_axis_mode,
+                        "y_mode": st.session_state.y_axis_mode,
+                    }
+
+                    if record_click(original_click):
+                        st.rerun()
+
+    with right_col:
+        datasets_exist = any(dataset.get("points") for dataset in st.session_state.data_points)
+        points = st.session_state.calibration_points
+        calibration_error = calibration_is_valid(points)
         parameters = get_calibration_parameters() if len(points) == 3 else None
 
-        if calibration_error:
-            st.warning("Graph coordinates are unavailable until calibration is fixed.")
-        elif isinstance(parameters, tuple):
-            graph_click = transform_pixel_to_graph(
-                (most_recent_x, most_recent_y),
-                points[0],
-                points[1],
-                points[2],
-                *parameters,
-                st.session_state.x_axis_mode,
-                st.session_state.y_axis_mode,
-            )
-            if graph_click is None:
-                st.warning("Could not convert the most recent pixel click to graph coordinates.")
-            else:
-                graph_x, graph_y = graph_click
-                st.write(
-                    f"Most recent graph coordinates: ({graph_x:.6g}, {graph_y:.6g}) "
-                    f"{st.session_state.x_axis_name}, {st.session_state.y_axis_name}"
-                )
+        if len(points) != 3:
+            download_reason = "Calibration is incomplete; complete all three calibration points and enter their graph values."
+        elif calibration_error:
+            download_reason = calibration_error
+        elif not isinstance(parameters, tuple):
+            download_reason = "Calibration values are incomplete or invalid."
+        elif not datasets_exist:
+            download_reason = "There are no digitized points to download."
         else:
-            st.write("Most recent graph coordinates: calibration values are incomplete")
-    else:
-        st.write("Most recent graph coordinates: none")
+            download_reason = None
 
-    st.button("Undo last point", on_click=undo_last_point)
-
-    # ── Stage 5: CSV download ───────────────────────────────────────────────
-    st.subheader("Download")
-
-    datasets_exist = any(dataset.get("points") for dataset in st.session_state.data_points)
-    points = st.session_state.calibration_points
-    calibration_error = calibration_is_valid(points)
-    parameters = get_calibration_parameters() if len(points) == 3 else None
-
-    if len(points) != 3:
-        download_reason = "Calibration is incomplete; complete all three calibration points and enter their graph values."
-    elif calibration_error:
-        download_reason = calibration_error
-    elif not isinstance(parameters, tuple):
-        download_reason = "Calibration values are incomplete or invalid."
-    elif not datasets_exist:
-        download_reason = "There are no digitized points to download."
-    else:
-        download_reason = None
-
-    if download_reason:
-        st.download_button(
-            "Download CSV",
-            data=b"",
-            file_name="digitized_data.csv",
-            mime="text/csv",
-            disabled=True,
-        )
-        st.caption(download_reason)
-    else:
-        def current_transform(pixel: tuple[int, int]):
-            return transform_pixel_to_graph(
-                pixel,
-                points[0],
-                points[1],
-                points[2],
-                *parameters,
-                st.session_state.x_axis_mode,
-                st.session_state.y_axis_mode,
+        if download_reason:
+            st.download_button(
+                "Download CSV",
+                data=b"",
+                file_name="digitized_data.csv",
+                mime="text/csv",
+                disabled=True,
             )
+            st.caption(download_reason)
+        else:
+            def current_transform(pixel: tuple[int, int]):
+                return transform_pixel_to_graph(
+                    pixel,
+                    points[0],
+                    points[1],
+                    points[2],
+                    *parameters,
+                    st.session_state.x_axis_mode,
+                    st.session_state.y_axis_mode,
+                )
 
-        csv_text = build_digitized_csv(
-            st.session_state.data_points,
-            (st.session_state.x_axis_name, st.session_state.y_axis_name),
-            current_transform,
-        )
-        st.download_button(
-            "Download CSV",
-            data=csv_text.encode("utf-8"),
-            file_name="digitized_data.csv",
-            mime="text/csv",
-        )
+            csv_text = build_digitized_csv(
+                st.session_state.data_points,
+                (st.session_state.x_axis_name, st.session_state.y_axis_name),
+                current_transform,
+            )
+            st.download_button(
+                "Download CSV",
+                data=csv_text.encode("utf-8"),
+                file_name="digitized_data.csv",
+                mime="text/csv",
+            )
 
 
 def format_graph_number(value: float) -> str:
