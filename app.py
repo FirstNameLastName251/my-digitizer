@@ -38,58 +38,53 @@ DATASET_PALETTE = (
 )
 
 
-def make_dataset(name: str, index: int) -> dict:
+def make_dataset(name: str, index: int, dataset_id: int | None = None) -> dict:
     return {
+        "id": dataset_id if dataset_id is not None else index,
         "name": name,
         "color": DATASET_PALETTE[index % len(DATASET_PALETTE)],
         "points": [],
     }
 
 
-def active_dataset() -> dict:
+def ensure_dataset_ids() -> None:
     datasets = st.session_state.data_points
-    if not datasets:
-        datasets.append(make_dataset("Dataset 1", 0))
-    index = st.session_state.active_dataset_index
-    if index < 0 or index >= len(datasets):
-        index = 0
-        st.session_state.active_dataset_index = 0
-    return datasets[index]
+    used_ids = set()
+    for index, dataset in enumerate(datasets):
+        dataset_id = dataset.get("id")
+        if not isinstance(dataset_id, int) or dataset_id in used_ids:
+            dataset_id = max(used_ids, default=-1) + 1
+            if dataset_id in used_ids:
+                dataset_id = index
+            while dataset_id in used_ids:
+                dataset_id += 1
+        dataset["id"] = dataset_id
+        used_ids.add(dataset_id)
+
+
+def active_dataset() -> dict:
+    ensure_dataset_ids()
+    datasets = st.session_state.data_points
+    dataset_ids = [dataset["id"] for dataset in datasets]
+    active_id = st.session_state.get("active_dataset")
+    if active_id not in dataset_ids:
+        active_id = dataset_ids[0]
+        st.session_state.active_dataset = active_id
+
+    return next(dataset for dataset in datasets if dataset["id"] == active_id)
 
 
 def initialize_click_state() -> None:
     if "data_points" not in st.session_state:
-        st.session_state.data_points = [make_dataset("Dataset 1", 0)]
-    if "active_dataset_index" not in st.session_state:
-        st.session_state.active_dataset_index = 0
-    if "previous_data_click" not in st.session_state:
-        st.session_state.previous_data_click = None
-    if "image_id" not in st.session_state:
-        st.session_state.image_id = None
-    if "calibration_points" not in st.session_state:
-        st.session_state.calibration_points = []
-    if "calibration_values" not in st.session_state:
-        st.session_state.calibration_values = {}
-    if "previous_calibration_click" not in st.session_state:
-        st.session_state.previous_calibration_click = None
-    if "x_axis_mode" not in st.session_state:
-        st.session_state.x_axis_mode = "Linear"
-    if "y_axis_mode" not in st.session_state:
-        st.session_state.y_axis_mode = "Linear"
-    if "x_axis_name" not in st.session_state:
-        st.session_state.x_axis_name = "X"
-    if "y_axis_name" not in st.session_state:
-        st.session_state.y_axis_name = "Y"
-    if "image_shape" not in st.session_state:
-        st.session_state.image_shape = None
-    if "calibration_step" not in st.session_state:
-        st.session_state.calibration_step = 0
-    if "cached_transform" not in st.session_state:
-        st.session_state.cached_transform = None
-    if "last_processed_click" not in st.session_state:
-        st.session_state.last_processed_click = None
-    if "click_epoch" not in st.session_state:
-        st.session_state.click_epoch = 0
+        st.session_state.data_points = [make_dataset("Dataset 1", 0, 0)]
+    ensure_dataset_ids()
+    if "active_dataset" not in st.session_state:
+        st.session_state.active_dataset = st.session_state.data_points[0]["id"]
+    if "next_dataset_id" not in st.session_state:
+        st.session_state.next_dataset_id = max(
+            (dataset["id"] for dataset in st.session_state.data_points),
+            default=-1,
+        ) + 1
 
 
 def get_image_id(uploaded_file) -> str:
@@ -100,12 +95,13 @@ def get_image_id(uploaded_file) -> str:
 
 def reset_for_new_image(image_id: str) -> None:
     """Central reset for all state belonging to the currently uploaded image."""
-    if st.session_state.image_id == image_id:
+    if st.session_state.get("image_id") == image_id:
         return
 
     st.session_state.image_id = image_id
-    st.session_state.data_points = [make_dataset("Dataset 1", 0)]
-    st.session_state.active_dataset_index = 0
+    st.session_state.data_points = [make_dataset("Dataset 1", 0, 0)]
+    st.session_state.active_dataset = 0
+    st.session_state.next_dataset_id = 1
     st.session_state.previous_data_click = None
     st.session_state.last_processed_click = None
     st.session_state.click_epoch += 1
@@ -158,9 +154,15 @@ def redo_calibration() -> None:
 
 def add_dataset() -> None:
     datasets = st.session_state.data_points
+    ensure_dataset_ids()
+    next_id = st.session_state.get("next_dataset_id", 0)
+    while any(dataset["id"] == next_id for dataset in datasets):
+        next_id += 1
+
     index = len(datasets)
-    datasets.append(make_dataset(f"Dataset {index + 1}", index))
-    st.session_state.active_dataset_index = index
+    datasets.append(make_dataset(f"Dataset {index + 1}", index, next_id))
+    st.session_state.next_dataset_id = next_id + 1
+    st.session_state.active_dataset = next_id
 
 
 def delete_active_dataset() -> None:
@@ -168,13 +170,22 @@ def delete_active_dataset() -> None:
     if not datasets:
         return
 
-    index = st.session_state.active_dataset_index
-    datasets.pop(index)
+    active_id = st.session_state.get("active_dataset")
+    dataset_ids = [dataset["id"] for dataset in datasets]
+    if active_id not in dataset_ids:
+        active_id = dataset_ids[0]
+
+    deleted_index = dataset_ids.index(active_id)
+    datasets.pop(deleted_index)
+
     if not datasets:
-        datasets.append(make_dataset("Dataset 1", 0))
-        st.session_state.active_dataset_index = 0
-    elif index >= len(datasets):
-        st.session_state.active_dataset_index = len(datasets) - 1
+        replacement = make_dataset("Dataset 1", 0)
+        datasets.append(replacement)
+        st.session_state.next_dataset_id = 1
+        st.session_state.active_dataset = replacement["id"]
+    else:
+        new_index = min(deleted_index, len(datasets) - 1)
+        st.session_state.active_dataset = datasets[new_index]["id"]
 
     st.session_state.last_processed_click = None
     st.session_state.click_epoch += 1
@@ -394,6 +405,8 @@ def get_calibration_parameters() -> tuple[float, float, float, float] | str:
 
 # ── Application layout ───────────────────────────────────────────────────────
 def main() -> None:
+    st.session_state.setdefault("image_id", None)
+    st.session_state.setdefault("click_epoch", 0)
     configure_page()
 
     st.title("Plot Digitizer")
@@ -438,27 +451,33 @@ def main() -> None:
 
     st.subheader("Datasets")
     dataset_col1, dataset_col2 = st.columns([3, 1])
+
+    datasets = st.session_state.data_points
+    ensure_dataset_ids()
+    dataset_by_id = {dataset["id"]: dataset for dataset in datasets}
+    dataset_ids = [dataset["id"] for dataset in datasets]
+    if st.session_state.get("active_dataset") not in dataset_ids:
+        st.session_state.active_dataset = dataset_ids[0]
+
+    st.radio(
+        "Active dataset",
+        dataset_ids,
+        key="active_dataset",
+        format_func=lambda dataset_id: dataset_by_id[dataset_id]["name"],
+        horizontal=True,
+    )
+
+    active = active_dataset()
+
     with dataset_col1:
         st.button("Add dataset", on_click=add_dataset)
     with dataset_col2:
         st.button("Delete active dataset", on_click=delete_active_dataset, help="Deletes the selected dataset immediately")
 
-    datasets = st.session_state.data_points
-    dataset_options = list(range(len(datasets)))
-    selected_index = st.radio(
-        "Active dataset",
-        dataset_options,
-        index=st.session_state.active_dataset_index,
-        format_func=lambda i: datasets[i]["name"] if i < len(datasets) else "Dataset",
-        horizontal=True,
-    )
-    st.session_state.active_dataset_index = int(selected_index)
-
-    active = active_dataset()
     active["name"] = st.text_input(
         "Dataset name",
         value=active["name"],
-        key=f"dataset_name_{st.session_state.image_id}_{st.session_state.active_dataset_index}",
+        key=f"dataset_name_{st.session_state.image_id}_{active['id']}",
     )
 
     st.subheader("Axis calibration")
